@@ -1,0 +1,41 @@
+{
+    "name": "mglaman/garmin-connect-personal-api",
+    "description": "A PHP client for the Garmin Connect Personal API, with typed models from Garmin's OpenAPI document and a FIT file decoder.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": ["garmin", "garmin-connect", "fit", "fitness", "running"],
+    "authors": [
+        {
+            "name": "Matt Glaman",
+            "homepage": "https://mglaman.dev"
+        }
+    ],
+    "require": {
+        "php": "^8.3",
+        "ext-json": "*",
+        "ext-zip": "*",
+        "psr/clock": "^1.0",
+        "psr/http-client": "^1.0",
+        "psr/http-factory": "^1.0",
+        "psr/http-message": "^1.1 || ^2.0"
+    },
+    "require-dev": {
+        "guzzlehttp/guzzle": "^7.8",
+        "phpstan/phpstan": "^1.12 || ^2.0",
+        "phpunit/phpunit": "^11.0",
+        "squizlabs/php_codesniffer": "^3.10"
+    },
+    "autoload": {
+        "psr-4": {
+            "Mglaman\\GarminConnectPersonalApi\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Mglaman\\GarminConnectPersonalApi\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "sort-packages": true
+    }
+}

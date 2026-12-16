@@ -1,0 +1,283 @@
+#!/usr/bin/env php
+<?php
+
+/**
+ * Writes src/Model from Garmin's OpenAPI document.
+ *
+ * Garmin publishes the Garmin Connect Personal API's OpenAPI document inside
+ * its Swagger docs page, not as a file. resources/openapi.json is a copy of it,
+ * taken from a JSON.parse('{"openapi"...}') call in the page's JavaScript.
+ *
+ * To update it:
+ *
+ * 1. Find the page's bundle. Its name ends in a hash that changes when Garmin
+ *    rebuilds the site:
+ *
+ *      curl -sS https://developer.garmin.com/gc-developer-program/personal/swagger-docs/ \
+ *        | grep -o '/component---src-pages-gc-developer-program-personal-swagger-docs-js-[0-9a-f]*\.js' \
+ *        | sort -u
+ *
+ * 2. Download it as bundle.js:
+ *
+ *      curl -sS -o bundle.js https://developer.garmin.com/<the name from step 1>
+ *
+ * 3. Run this PHP next to bundle.js. It reads the single-quoted JavaScript
+ *    string, turns the escapes JSON doesn't have (\' and \xHH) into JSON
+ *    ones, and writes it with two-space indents to match the committed copy:
+ *
+ *      $js = file_get_contents('bundle.js');
+ *      $start = strpos($js, "JSON.parse('{\"openapi\"") + 12;
+ *      for ($end = $start; $js[$end] !== "'"; $end++) {
+ *          $end += $js[$end] === '\\' ? 1 : 0;
+ *      }
+ *      $string = preg_replace_callback('/\\\\x([0-9a-f]{2})|\\\\\'|"/i', fn ($e) => match ($e[0]) {
+ *          '"' => '\"', "\\'" => "'", default => sprintf('\u%04x', hexdec($e[1])),
+ *      }, substr($js, $start, $end - $start));
+ *      $json = json_encode(
+ *          json_decode(json_decode("\"$string\"")),
+ *          JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE,
+ *      );
+ *      file_put_contents('openapi.json', preg_replace_callback(
+ *          '/^ +/m',
+ *          fn ($s) => substr($s[0], strlen($s[0]) / 2),
+ *          $json,
+ *      ));
+ *
+ * 4. Copy openapi.json over resources/openapi.json, check the diff for
+ *    changes to the API, then regenerate the models:
+ *
+ *      php bin/generate-models
+ *
+ * If a regenerated model reads a field Garmin sends differently than its
+ * document says, add it to OVERRIDES.
+ * @see https://developer.garmin.com/gc-developer-program/personal/swagger-docs/
+ */
+
+declare(strict_types=1);
+
+const SPEC = __DIR__ . '/../resources/openapi.json';
+const TARGET = __DIR__ . '/../src/Model';
+const NAMESPACE_NAME = 'Mglaman\\GarminConnectPersonalApi\\Model';
+
+/**
+ * Types the document gets wrong, by schema and property.
+ *
+ * DailySleepDTO says its sleep window is a date-time string "in ms". Garmin
+ * sends milliseconds since the epoch, as a number.
+ */
+const OVERRIDES = [
+    'DailySleepDTO' => [
+        'sleepStartTimestampGMT' => ['type' => 'integer', 'format' => 'int64'],
+        'sleepEndTimestampGMT' => ['type' => 'integer', 'format' => 'int64'],
+        'sleepStartTimestampLocal' => ['type' => 'integer', 'format' => 'int64'],
+        'sleepEndTimestampLocal' => ['type' => 'integer', 'format' => 'int64'],
+        'autoSleepStartTimestampGMT' => ['type' => 'integer', 'format' => 'int64'],
+        'autoSleepEndTimestampGMT' => ['type' => 'integer', 'format' => 'int64'],
+    ],
+];
+
+$spec = json_decode((string) file_get_contents(SPEC), true, flags: JSON_THROW_ON_ERROR);
+$schemas = $spec['components']['schemas'];
+
+foreach (glob(TARGET . '/*.php') ?: [] as $file) {
+    if (basename($file) !== 'Hydrator.php') {
+        unlink($file);
+    }
+}
+
+foreach ($schemas as $schemaName => $schema) {
+    $class = className($schemaName);
+    file_put_contents(TARGET . "/$class.php", renderClass($schemaName, $class, $schema));
+}
+
+echo sprintf("Wrote %d models to src/Model.\n", count($schemas));
+
+/**
+ * Drops the DTO suffix Garmin puts on most names.
+ */
+function className(string $schemaName): string
+{
+    $name = preg_replace('/(DTO|Dto)$/', '', $schemaName) ?? $schemaName;
+    return match ($name) {
+        'UUID' => 'Uuid',
+        'GarminUUID' => 'GarminUuid',
+        default => $name,
+    };
+}
+
+/**
+ * Finds the schema a property refers to, directly or through allOf or oneOf.
+ */
+function reference(array $property): ?string
+{
+    if (isset($property['$ref'])) {
+        return className(basename($property['$ref']));
+    }
+    foreach (['allOf', 'oneOf', 'anyOf'] as $key) {
+        if (isset($property[$key][0]['$ref'])) {
+            return className(basename($property[$key][0]['$ref']));
+        }
+    }
+    return null;
+}
+
+/**
+ * Decides a property's PHP type, PHPDoc type, and how to read it.
+ *
+ * @return array{native: string, doc: string, read: string}
+ */
+function describe(array $property, string $key): array
+{
+    $quoted = var_export($key, true);
+    $ref = reference($property);
+    if ($ref !== null) {
+        return ['native' => "?$ref", 'doc' => "$ref|null", 'read' => "Hydrator::object(\$data, $quoted, $ref::fromArray(...))"];
+    }
+    $type = $property['type'] ?? null;
+    if ($type === 'array') {
+        $items = $property['items'] ?? [];
+        $itemRef = reference($items);
+        if ($itemRef !== null) {
+            return ['native' => '?array', 'doc' => "list<$itemRef>|null", 'read' => "Hydrator::list(\$data, $quoted, $itemRef::fromArray(...))"];
+        }
+        return match ($items['type'] ?? null) {
+            'string' => ['native' => '?array', 'doc' => 'list<string>|null', 'read' => "Hydrator::strings(\$data, $quoted)"],
+            'integer' => ['native' => '?array', 'doc' => 'list<int>|null', 'read' => "Hydrator::ints(\$data, $quoted)"],
+            'number' => ['native' => '?array', 'doc' => 'list<float>|null', 'read' => "Hydrator::floats(\$data, $quoted)"],
+            'array' => ['native' => '?array', 'doc' => 'list<list<mixed>>|null', 'read' => "Hydrator::rows(\$data, $quoted)"],
+            default => ['native' => '?array', 'doc' => 'list<mixed>|null', 'read' => "Hydrator::array(\$data, $quoted)"],
+        };
+    }
+    if ($type === 'object' && isset($property['additionalProperties'])) {
+        $valueRef = reference($property['additionalProperties']);
+        if ($valueRef !== null) {
+            return ['native' => '?array', 'doc' => "array<string, $valueRef>|null", 'read' => "Hydrator::map(\$data, $quoted, $valueRef::fromArray(...))"];
+        }
+        return ['native' => '?array', 'doc' => 'array<string, float>|null', 'read' => "Hydrator::floatMap(\$data, $quoted)"];
+    }
+    return match ($type) {
+        'integer' => ['native' => '?int', 'doc' => 'int|null', 'read' => "Hydrator::int(\$data, $quoted)"],
+        'number' => ['native' => '?float', 'doc' => 'float|null', 'read' => "Hydrator::float(\$data, $quoted)"],
+        'string' => ['native' => '?string', 'doc' => 'string|null', 'read' => "Hydrator::string(\$data, $quoted)"],
+        'boolean' => ['native' => '?bool', 'doc' => 'bool|null', 'read' => "Hydrator::bool(\$data, $quoted)"],
+        'object' => ['native' => '?array', 'doc' => 'array<mixed>|null', 'read' => "Hydrator::array(\$data, $quoted)"],
+        default => ['native' => 'mixed', 'doc' => 'mixed', 'read' => "\$data[$quoted] ?? null"],
+    };
+}
+
+/**
+ * Builds a docblock's lines from an OpenAPI description and its hints.
+ *
+ * @return list<string>
+ */
+function documentation(array $property): array
+{
+    $paragraphs = [];
+    $description = trim((string) ($property['description'] ?? ''));
+    foreach (['allOf', 'oneOf'] as $key) {
+        if ($description === '' && isset($property[$key][0]['description'])) {
+            $description = trim((string) $property[$key][0]['description']);
+        }
+    }
+    if ($description !== '') {
+        $paragraphs[] = $description;
+    }
+    $hints = [];
+    if (isset($property['enum'])) {
+        $hints[] = 'One of: ' . implode(', ', array_map('strval', $property['enum'])) . '.';
+    }
+    if (isset($property['format']) && in_array($property['format'], ['date', 'date-time', 'time', 'uuid'], true)) {
+        $hints[] = "Format: {$property['format']}.";
+    }
+    if (isset($property['example']) && is_scalar($property['example'])) {
+        $hints[] = 'Example: ' . var_export($property['example'], true) . '.';
+    }
+    if ($hints !== []) {
+        $paragraphs[] = implode(' ', $hints);
+    }
+
+    $lines = [];
+    foreach ($paragraphs as $paragraph) {
+        if ($lines !== []) {
+            $lines[] = '';
+        }
+        foreach (explode("\n", wordwrap($paragraph, 68)) as $line) {
+            $lines[] = rtrim($line);
+        }
+    }
+    // Keep docblocks from closing early.
+    return array_map(static fn (string $line): string => str_replace('*/', '* /', $line), $lines);
+}
+
+function renderClass(string $schemaName, string $class, array $schema): string
+{
+    $namespace = NAMESPACE_NAME;
+    $properties = $schema['properties'] ?? [];
+    $overrides = OVERRIDES[$schemaName] ?? [];
+
+    $params = [];
+    $reads = [];
+    foreach ($properties as $key => $property) {
+        if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $key)) {
+            throw new RuntimeException("$schemaName.$key is not a valid PHP property name.");
+        }
+        $property = ($overrides[$key] ?? []) + $property;
+        $type = describe($property, $key);
+        $doc = documentation($property);
+        $param = "        /**\n";
+        foreach ($doc as $line) {
+            $param .= $line === '' ? "         *\n" : "         * $line\n";
+        }
+        if ($doc !== []) {
+            $param .= "         *\n";
+        }
+        $param .= "         * @var {$type['doc']}\n";
+        $param .= "         */\n";
+        $param .= "        public {$type['native']} \$$key = null,";
+        $params[] = $param;
+        $reads[] = "            $key: {$type['read']},";
+    }
+
+    $summary = documentation(['description' => $schema['description'] ?? "The $schemaName schema."]);
+    $classDoc = "/**\n";
+    foreach ($summary as $line) {
+        $classDoc .= $line === '' ? " *\n" : " * $line\n";
+    }
+    $classDoc .= " *\n * Generated from the $schemaName schema by bin/generate-models. Don't edit it\n * by hand.\n */";
+
+    $constructor = $params === []
+        ? "    public function __construct()\n    {\n    }"
+        : "    public function __construct(\n" . implode("\n", $params) . "\n    ) {\n    }";
+    $fromArray = $reads === []
+        ? "        return new self();"
+        : "        return new self(\n" . implode("\n", $reads) . "\n        );";
+
+    return <<<PHP
+<?php
+
+declare(strict_types=1);
+
+namespace $namespace;
+
+$classDoc
+final readonly class $class
+{
+$constructor
+
+    /**
+     * Reads the model from decoded JSON.
+     *
+     * A value of the wrong type is read as null, so a change on Garmin's side
+     * loses that value instead of failing the whole response.
+     *
+     * @param array<mixed> \$data
+     *   The decoded JSON object.
+     */
+    public static function fromArray(array \$data): self
+    {
+$fromArray
+    }
+}
+
+PHP;
+}

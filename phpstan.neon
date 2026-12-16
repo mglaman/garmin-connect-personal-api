@@ -1,0 +1,9 @@
+parameters:
+	level: 9
+	paths:
+		- src
+		- tests
+		- bin
+	# The models are hydrated from JSON, so tests check that the docblock types
+	# hold at runtime.
+	treatPhpDocTypesAsCertain: false
