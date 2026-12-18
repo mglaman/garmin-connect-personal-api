@@ -63,6 +63,24 @@ final class DecoderTest extends TestCase
         self::assertSame([[79 => 2902, 119 => 4774]], Decoder::decode($fit, [Decoder::LAP])[Decoder::LAP]);
     }
 
+    public function testReadsArraysWhenAsked(): void
+    {
+        // Two sets, of an exercise and of one whose name isn't known, and a
+        // rest, which has no exercise.
+        $fit = (new FitFileBuilder())
+            ->arrays(0, Decoder::SET, [3 => [12], 7 => [23, 23, 23], 8 => [24, 24, 24]])
+            ->arrays(0, Decoder::SET, [3 => [8], 7 => [23, 0xFFFF], 8 => [0xFFFF, 0xFFFF]])
+            ->arrays(0, Decoder::SET, [3 => [0xFFFF], 7 => [0xFFFF, 0xFFFF], 8 => [0xFFFF, 0xFFFF]])
+            ->build();
+
+        self::assertSame([
+            [3 => 12, 7 => [23, 23, 23], 8 => [24, 24, 24]],
+            [3 => 8, 7 => [23, null]],
+            [],
+        ], Decoder::decodeWithArrays($fit, [Decoder::SET])[Decoder::SET]);
+        self::assertSame([[3 => 12], [3 => 8], []], Decoder::decode($fit, [Decoder::SET])[Decoder::SET]);
+    }
+
     public function testFillsInCompressedTimestamps(): void
     {
         $fit = (new FitFileBuilder())

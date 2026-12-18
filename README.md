@@ -7,6 +7,7 @@ It has:
 - A PSR-18 client that trades the API key for a 24-hour token and renews it when it expires.
 - Typed, read-only models for every schema in Garmin's [OpenAPI document](https://developer.garmin.com/gc-developer-program/personal/swagger-docs/).
 - A FIT file decoder for the laps and records Garmin's API leaves out.
+- The sets of a strength workout, with reps and weight, from the same files.
 - The primary and secondary muscles Garmin Connect lists for each strength exercise.
 
 The API is read-only. Garmin has no endpoints for writing, scheduled workouts, training readiness, or training status.
@@ -138,12 +139,35 @@ foreach ($messages[Decoder::LAP] ?? [] as $lap) {
 
 Messages are keyed by field number, with values unscaled. Field numbers and scales are in Garmin's [FIT SDK profile](https://github.com/garmin/fit-javascript-sdk/blob/main/src/profile.js). The decoder reads number fields of the messages asked for, and skips strings, arrays, and developer fields. A record sent with a compressed timestamp gets its timestamp filled in.
 
+`Decoder::decodeWithArrays()` also reads array fields. The exercise of a strength set is one, and `Exercise\ExerciseNames::key()` turns its numbers into Garmin Connect's key, like `SQUAT/GOBLET_SQUAT`:
+
+```php
+use Mglaman\GarminConnectPersonalApi\Exercise\ExerciseNames;
+
+foreach (Decoder::decodeWithArrays($garmin->activityFit($id), [Decoder::SET])[Decoder::SET] ?? [] as $set) {
+    // Field 5 is the set type, where 0 is rest.
+    if (($set[5] ?? 0) === 0) {
+        continue;
+    }
+    // Field 3 is reps, and field 4 is weight in sixteenths of a kilogram.
+    printf("%s: %d x %.1f kg\n", ExerciseNames::key($set[7][0], $set[8][0] ?? null), $set[3] ?? 0, ($set[4] ?? 0) / 16);
+}
+```
+
 ## Exercise muscles
 
 `Exercise\ExerciseMuscles::MUSCLES` lists the primary and secondary muscles of each strength exercise, keyed like `SQUAT/GOBLET_SQUAT`. It comes from the [Exercises.json](https://connect.garmin.com/web-data/exercises/Exercises.json) file Garmin Connect's website loads. To regenerate it:
 
 ```bash
 php bin/exercise-muscles
+```
+
+## Exercise names
+
+`Exercise\ExerciseNames` is generated from Garmin's FIT SDK profile and [Exercises.json](https://connect.garmin.com/web-data/exercises/Exercises.json). To regenerate it:
+
+```bash
+php bin/exercise-names profile.js exercises.json
 ```
 
 ## Development

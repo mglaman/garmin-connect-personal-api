@@ -88,6 +88,29 @@ final class FitFileBuilder
     }
 
     /**
+     * Adds a message with unsigned 16-bit fields, where a field can be an array.
+     *
+     * @param int $local
+     *   The local message type, 0 to 15.
+     * @param int $global
+     *   The global message number.
+     * @param array<int, list<int>> $fields
+     *   Each field's values, keyed by field number.
+     */
+    public function arrays(int $local, int $global, array $fields): self
+    {
+        $this->records .= pack('CCCvC', 0x40 | $local, 0, 0, $global, count($fields));
+        foreach ($fields as $number => $values) {
+            $this->records .= pack('CCC', $number, count($values) * 2, 0x84);
+        }
+        $this->records .= pack('C', $local);
+        foreach ($fields as $values) {
+            $this->records .= pack('v*', ...$values);
+        }
+        return $this;
+    }
+
+    /**
      * Adds a data message.
      *
      * @param int $local
