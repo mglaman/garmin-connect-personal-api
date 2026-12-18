@@ -9,8 +9,8 @@ namespace Mglaman\GarminConnectPersonalApi\Fit;
  *
  * Garmin's personal API has no laps or splits endpoint, so laps come from the
  * activity's original file. This only reads number fields, without scale or
- * offset, and only for the messages asked for. Strings, arrays, and developer
- * fields are skipped.
+ * offset, and only for the messages asked for. Strings and developer fields
+ * are skipped, and arrays are only read by decodeWithArrays().
  *
  * @see https://developer.garmin.com/fit/protocol/
  */
@@ -25,6 +25,11 @@ final class Decoder
      * The record message, one sample of the activity's data.
      */
     public const int RECORD = 20;
+
+    /**
+     * The set message, one set or rest of a strength workout.
+     */
+    public const int SET = 225;
 
     /**
      * The field that holds a message's timestamp.
@@ -87,6 +92,36 @@ final class Decoder
      */
     public static function decode(string $fit, array $messages): array
     {
+        $found = [];
+        foreach (self::decodeWithArrays($fit, $messages) as $number => $list) {
+            $found[$number] = [];
+            foreach ($list as $message) {
+                $found[$number][] = array_filter($message, static fn (mixed $value): bool => !is_array($value));
+            }
+        }
+        return $found;
+    }
+
+    /**
+     * Reads the messages of the given types, with their array fields.
+     *
+     * A set's exercise is an array, for example, since a set can have more than
+     * one.
+     *
+     * @param string $fit
+     *   The FIT file's bytes.
+     * @param list<int> $messages
+     *   The global message numbers to read, like self::SET.
+     *
+     * @return array<int, list<array<int, int|float|list<int|float|null>>>>
+     *   The messages, as from decode(). An array field is a list, where an item
+     *   with no value is null. An array with no values is left out.
+     *
+     * @throws \UnexpectedValueException
+     *   When the bytes aren't a FIT file or end early.
+     */
+    public static function decodeWithArrays(string $fit, array $messages): array
+    {
         $length = strlen($fit);
         $header_size = $length > 0 ? ord($fit[0]) : 0;
         if ($header_size < 12 || $length < $header_size || substr($fit, 8, 4) !== '.FIT') {
@@ -128,6 +163,9 @@ final class Decoder
             $field_offset = $offset;
             foreach ($definition['fields'] as [$number, $size, $base_type]) {
                 $value = self::value($fit, $field_offset, $size, $base_type, $definition['big_endian']);
+                if ($value === null && isset($found[$definition['global']])) {
+                    $value = self::arrayValue($fit, $field_offset, $size, $base_type, $definition['big_endian']);
+                }
                 if ($value !== null) {
                     $values[$number] = $value;
                 }
@@ -228,6 +266,29 @@ final class Decoder
             $value -= 1 << $bits;
         }
         return $value;
+    }
+
+    /**
+     * Reads an array field's values.
+     *
+     * @return list<int|float|null>|null
+     *   The values, or NULL when it isn't an array, has no values, or is a type
+     *   not read here.
+     */
+    private static function arrayValue(string $fit, int $offset, int $size, int $base_type, bool $big_endian): ?array
+    {
+        $item_size = self::TYPES[$base_type][0] ?? null;
+        if ($item_size === null || $size <= $item_size || $size % $item_size !== 0) {
+            return null;
+        }
+        $values = [];
+        $has_value = false;
+        for ($end = $offset + $size; $offset < $end; $offset += $item_size) {
+            $value = self::value($fit, $offset, $item_size, $base_type, $big_endian);
+            $values[] = $value;
+            $has_value = $has_value || $value !== null;
+        }
+        return $has_value ? $values : null;
     }
 
     /**
